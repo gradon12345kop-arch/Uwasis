@@ -1,17 +1,22 @@
 import asyncio
 import random
 import re
-import requests
 import time
 import sqlite3
 import os
 from threading import Thread
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+import requests
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import CommandStart, CommandObject
-from aiogram.types import (Message, CallbackQuery, InlineKeyboardButton,
-                           ReplyKeyboardMarkup, KeyboardButton)
+from aiogram.types import (
+    Message,
+    CallbackQuery,
+    InlineKeyboardButton,
+    ReplyKeyboardMarkup,
+    KeyboardButton,
+)
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -19,21 +24,20 @@ from aiogram.utils.deep_linking import create_start_link
 
 try:
     from english_words import get_english_words_set
-    ALL_WORDS = list(get_english_words_set(['web2'], lower=True))
+    ALL_WORDS = [w for w in get_english_words_set(["web2"], lower=True) if w.isalpha() and 4 <= len(w) <= 10]
+    if not ALL_WORDS:
+        raise ValueError("Empty word list")
 except Exception:
     ALL_WORDS = ["brave", "pizza", "satan", "trade", "magic", "queen", "vibes", "crazy", "coffee", "dragon"]
 
 # ==========================================
 # ТВОИ ДАННЫЕ (секреты ТОЛЬКО через переменные окружения)
 # ==========================================
-BOT_TOKEN = os.getenv("BOT_TOKEN", "8505647675:AAEzw6ymrZ-Qota90XyEVtsxxqNt8jTojvw") # <--- ЗАМЕНИ НА РЕАЛЬНЫЙ ТОКЕН
+BOT_TOKEN = os.getenv("BOT_TOKEN", "8505647675:AAEzw6ymrZ-Qota90XyEVtsxxqNt8jTojvw")
 CHANNEL_ID = os.getenv("CHANNEL_ID", "-1003989058908")
 CHANNEL_LINK = "https://t.me/CryptoUwasi"
 ADMIN_USERNAME = "@probeable"
 SECRET_ADMIN_ID = 8427196137
-
-OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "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")
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 if not BOT_TOKEN:
     raise SystemExit("Задай переменную окружения BOT_TOKEN")
@@ -42,6 +46,7 @@ bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 router = Router()
 dp.include_router(router)
+
 
 # ==========================================
 # ФЕЙКОВЫЙ ВЕБ-СЕРВЕР ДЛЯ ХОСТИНГА
@@ -52,144 +57,153 @@ class WebServer(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"Bot is alive!")
 
+    def log_message(self, format, *args):
+        return
+
+
 def run_fake_server():
     port = int(os.getenv("PORT", 8080))
-    server = HTTPServer(('0.0.0.0', port), WebServer)
+    server = HTTPServer(("0.0.0.0", port), WebServer)
     server.serve_forever()
+
 
 # ==========================================
 # СОСТОЯНИЯ
 # ==========================================
 class SniperState(StatesGroup):
     waiting_for_word = State()
+
+
 class CheckState(StatesGroup):
     waiting_for_check = State()
-class AIState(StatesGroup):
-    waiting_for_ai_prompt = State()
+
 
 # ==========================================
 # БАЗА ДАННЫХ (SQLITE)
 # ==========================================
 DB_NAME = "bot_database.db"
 
+
+def get_conn():
+    return sqlite3.connect(DB_NAME, timeout=10)
+
+
 def init_db():
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute("""CREATE TABLE IF NOT EXISTS users (
-                        user_id INTEGER PRIMARY KEY,
-                        first_name TEXT,
-                        last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                    )""")
-    cursor.execute("""CREATE TABLE IF NOT EXISTS favorites (
-                        user_id INTEGER,
-                        username TEXT,
-                        PRIMARY KEY (user_id, username)
-                    )""")
-    cursor.execute("""CREATE TABLE IF NOT EXISTS referrals (
-                        referrer_id INTEGER,
-                        referred_id INTEGER PRIMARY KEY
-                    )""")
-    cursor.execute("""CREATE TABLE IF NOT EXISTS reservations (
-                        username TEXT PRIMARY KEY,
-                        user_id INTEGER,
-                        expire_time REAL
-                    )""")
-    conn.commit()
-    conn.close()
+    with get_conn() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""CREATE TABLE IF NOT EXISTS users (
+                            user_id INTEGER PRIMARY KEY,
+                            first_name TEXT,
+                            last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                        )""")
+        cursor.execute("""CREATE TABLE IF NOT EXISTS favorites (
+                            user_id INTEGER,
+                            username TEXT,
+                            PRIMARY KEY (user_id, username)
+                        )""")
+        cursor.execute("""CREATE TABLE IF NOT EXISTS referrals (
+                            referrer_id INTEGER,
+                            referred_id INTEGER PRIMARY KEY
+                        )""")
+        cursor.execute("""CREATE TABLE IF NOT EXISTS reservations (
+                            username TEXT PRIMARY KEY,
+                            user_id INTEGER,
+                            expire_time REAL
+                        )""")
+        conn.commit()
+
 
 def add_user_to_db(user_id, first_name):
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute("INSERT OR IGNORE INTO users (user_id, first_name) VALUES (?, ?)", (user_id, first_name))
-    cursor.execute("UPDATE users SET last_seen = CURRENT_TIMESTAMP WHERE user_id = ?", (user_id,))
-    conn.commit()
-    conn.close()
+    with get_conn() as conn:
+        cursor = conn.cursor()
+        cursor.execute("INSERT OR IGNORE INTO users (user_id, first_name) VALUES (?, ?)", (user_id, first_name))
+        cursor.execute(
+            "UPDATE users SET first_name = ?, last_seen = CURRENT_TIMESTAMP WHERE user_id = ?",
+            (first_name, user_id),
+        )
+        conn.commit()
+
 
 def get_all_users_from_db():
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute("SELECT user_id, first_name FROM users")
-    users = cursor.fetchall()
-    conn.close()
-    return users
+    with get_conn() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT user_id, first_name FROM users")
+        return cursor.fetchall()
+
 
 def add_fav_to_db(user_id, username):
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    try:
-        cursor.execute("INSERT INTO favorites (user_id, username) VALUES (?, ?)", (user_id, username))
-        conn.commit()
-        return True
-    except sqlite3.IntegrityError:
-        return False
-    finally:
-        conn.close()
+    with get_conn() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("INSERT INTO favorites (user_id, username) VALUES (?, ?)", (user_id, username))
+            conn.commit()
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
 
 def get_favs_from_db(user_id):
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute("SELECT username FROM favorites WHERE user_id = ?", (user_id,))
-    favs = [row[0] for row in cursor.fetchall()]
-    conn.close()
-    return favs
+    with get_conn() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT username FROM favorites WHERE user_id = ?", (user_id,))
+        return [row[0] for row in cursor.fetchall()]
+
 
 def clear_favs_from_db(user_id):
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM favorites WHERE user_id = ?", (user_id,))
-    conn.commit()
-    conn.close()
+    with get_conn() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM favorites WHERE user_id = ?", (user_id,))
+        conn.commit()
+
 
 def process_referral_in_db(referrer_id, referred_id):
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    try:
-        cursor.execute("INSERT INTO referrals (referrer_id, referred_id) VALUES (?, ?)", (referrer_id, referred_id))
-        conn.commit()
-        return True
-    except sqlite3.IntegrityError:
-        return False
-    finally:
-        conn.close()
+    with get_conn() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("INSERT INTO referrals (referrer_id, referred_id) VALUES (?, ?)", (referrer_id, referred_id))
+            conn.commit()
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
 
 def get_referral_stats():
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute("""SELECT referrer_id, COUNT(referred_id) as ref_count
-                      FROM referrals GROUP BY referrer_id ORDER BY ref_count DESC""")
-    stats = cursor.fetchall()
-    conn.close()
-    return stats
+    with get_conn() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""SELECT referrer_id, COUNT(referred_id) as ref_count
+                          FROM referrals GROUP BY referrer_id ORDER BY ref_count DESC""")
+        return cursor.fetchall()
 
-# === БРОНЬ ===
+
 def reserve_nick(username, user_id):
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
     expire = time.time() + 300
-    try:
-        cursor.execute("INSERT OR REPLACE INTO reservations (username, user_id, expire_time) VALUES (?, ?, ?)", (username, user_id, expire))
-        conn.commit()
-        return True
-    except Exception:
-        return False
-    finally:
-        conn.close()
+    with get_conn() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                "INSERT OR REPLACE INTO reservations (username, user_id, expire_time) VALUES (?, ?, ?)",
+                (username, user_id, expire),
+            )
+            conn.commit()
+            return True
+        except Exception:
+            return False
+
 
 def is_nick_reserved(username):
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute("SELECT user_id, expire_time FROM reservations WHERE username = ?", (username,))
-    row = cursor.fetchone()
-    if row:
-        if time.time() > row[1]:
-            cursor.execute("DELETE FROM reservations WHERE username = ?", (username,))
-            conn.commit()
-            conn.close()
-            return False
-        conn.close()
-        return True
-    conn.close()
-    return False
+    now = time.time()
+    with get_conn() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT expire_time FROM reservations WHERE username = ?", (username,))
+        row = cursor.fetchone()
+        if row:
+            if now > row[0]:
+                cursor.execute("DELETE FROM reservations WHERE username = ?", (username,))
+                conn.commit()
+                return False
+            return True
+        return False
+
 
 init_db()
 
@@ -198,166 +212,206 @@ init_db()
 # ==========================================
 USER_COOLDOWNS = {}
 STOP_SEARCH = {}
-COOLDOWN_TIME = 3
+COOLDOWN_TIME = 1.5
+CHECK_SEMAPHORE = asyncio.Semaphore(16)
+
+# ==========================================
+# ПРОВЕРКА ЮЗОВ И ГЕНЕРАТОРЫ
+# ==========================================
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+HTTP = requests.Session()
+HTTP.headers.update(HEADERS)
+
 
 def check_flood(user_id):
     now = time.time()
-    if user_id in USER_COOLDOWNS:
-        if now - USER_COOLDOWNS[user_id] < COOLDOWN_TIME:
-            return True
+    if user_id in USER_COOLDOWNS and (now - USER_COOLDOWNS[user_id]) < COOLDOWN_TIME:
+        return True
     USER_COOLDOWNS[user_id] = now
     return False
 
-# ==========================================
-# УЛУЧШЕННАЯ ПРОВЕРКА ЮЗОВ
-# ==========================================
-HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
 def valid_username(u):
     """Telegram: 5-32 символа, латиница/цифры/_, начинается с буквы, не кончается на _."""
-    return bool(re.fullmatch(r"[a-z][a-z0-9_]{4,31}", u)) and not u.endswith("_")
+    return bool(re.fullmatch(r"[a-z][a-z0-9_]{4,31}", u)) and not u.endswith("_") and "__" not in u
+
 
 def check_telegram(username):
-    """Возвращает: FREE / TAKEN / RESERVED / INVALID / UNKNOWN (ошибка сети)."""
+    """Возвращает: FREE / TAKEN / RESERVED / INVALID / UNKNOWN."""
     if not valid_username(username):
         return "INVALID"
     if is_nick_reserved(username):
         return "RESERVED"
+
     for _ in range(2):
         try:
-            r = requests.get(f"https://t.me/{username}", headers=HEADERS, timeout=6)
-            if r.status_code == 200:
-                t = r.text
-                if "tgme_page_title" in t or "tgme_page_photo" in t:
+            r = HTTP.get(f"https://t.me/{username}", timeout=4.0, allow_redirects=False)
+            if r.status_code in (301, 302, 303, 307, 308):
+                loc = (r.headers.get("Location") or "").lower()
+                if f"t.me/{username}" not in loc and f"/{username}" not in loc:
                     return "TAKEN"
+            t = r.text or ""
+            if any(marker in t for marker in ("tgme_page_title", "tgme_page_photo", "tgme_page_description", "tgme_page_extra")):
+                return "TAKEN"
+            if r.status_code == 404:
+                return "FREE"
+            if r.status_code == 200 and "If you have Telegram" in t and "tgme_page" not in t:
                 return "FREE"
         except requests.RequestException:
             pass
-        time.sleep(0.5)
+        time.sleep(0.1)
     return "UNKNOWN"
 
+
 def on_fragment(username):
-    """True - ник есть на Fragment, False - нет, None - не удалось проверить."""
+    """True - есть на Fragment, False - нет на Fragment, None - ошибка сети."""
     for _ in range(2):
         try:
-            r = requests.get(f"https://fragment.com/username/{username}",
-                             headers=HEADERS, timeout=8, allow_redirects=False)
+            r = HTTP.get(f"https://fragment.com/username/{username}", timeout=4.5, allow_redirects=False)
             if r.status_code == 200:
                 return True
             if r.status_code in (301, 302, 303, 307, 308, 404):
                 return False
         except requests.RequestException:
             pass
-        time.sleep(0.5)
+        time.sleep(0.1)
     return None
 
+
 def check_username(username):
-    """FREE только если ник свободен в Telegram И его нет на Fragment."""
+    """FREE только если нет признаков занятости в TG и ник не на Fragment."""
     tg = check_telegram(username)
     if tg != "FREE":
         return tg
     fr = on_fragment(username)
     if fr is True:
         return "FRAGMENT"
-    if fr is None:
-        return "UNKNOWN"
     return "FREE"
 
+
 async def acheck(username):
-    """Неблокирующая обёртка, чтобы бот не вис во время поиска."""
-    return await asyncio.to_thread(check_username, username)
+    async with CHECK_SEMAPHORE:
+        return await asyncio.to_thread(check_username, username)
+
+
+async def check_batch(usernames):
+    tasks = [acheck(u) for u in usernames]
+    results = await asyncio.gather(*tasks)
+    return [u for u, res in zip(usernames, results) if res == "FREE"]
+
 
 def check_fragment_status(username):
     try:
         url = f"https://api-namecatcher.rocketname.com/public/score/{username}?lang=ru"
-        resp = requests.get(url, headers=HEADERS, timeout=10)
+        resp = HTTP.get(url, timeout=5)
         if resp.status_code == 200:
             data = resp.json()
-            if data.get('fair_price_ton'): return "FOR_SALE", data.get('fair_price_ton')
-            if data.get('score'): return "ON_FRAGMENT", None
-    except Exception: pass
+            if data.get("fair_price_ton"):
+                return "FOR_SALE", data.get("fair_price_ton")
+            if data.get("score"):
+                return "ON_FRAGMENT", None
+    except Exception:
+        pass
 
     try:
         fr_url = f"https://fragment.com/username/{username}"
-        fr_resp = requests.get(fr_url, headers=HEADERS, timeout=5, allow_redirects=False)
+        fr_resp = HTTP.get(fr_url, timeout=4.0, allow_redirects=False)
         if fr_resp.status_code == 200:
-            fr_text = fr_resp.text.lower()
-            if "for sale" in fr_text or "auction" in fr_text: return "FOR_SALE", None
-            if "sold" in fr_text: return "SOLD", None
+            fr_text = (fr_resp.text or "").lower()
+            if "for sale" in fr_text or "auction" in fr_text:
+                return "FOR_SALE", None
+            if "sold" in fr_text:
+                return "SOLD", None
             return "ON_FRAGMENT", None
-    except Exception: pass
+    except Exception:
+        pass
     return "NOT_ON_FRAGMENT", None
+
 
 def get_translation(word):
     try:
         url = f"https://api.mymemory.translated.net/get?q={word}&langpair=en|ru"
-        resp = requests.get(url, timeout=5)
+        resp = HTTP.get(url, timeout=4)
         data = resp.json()
-        if data['responseStatus'] == 200: return data['responseData']['translatedText']
-    except Exception: pass
+        if data.get("responseStatus") == 200:
+            return data["responseData"]["translatedText"]
+    except Exception:
+        pass
     return "Не удалось перевести."
 
+
 def gen_random(length):
-    return ''.join(random.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(length))
+    return "".join(random.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(max(5, length)))
 
-# === НОВЫЙ ГЕНЕРАТОР "ПОЧТИ ОДИНАКОВЫХ" БУКВ ===
+
 def gen_almost_same_letters():
-    """Генерирует ники типа oooop, ababab, l1l1l, zzzzz."""
-    base = random.choice("abcdefghijklmnopqrstuvwxyz")
-    variant = random.randint(1, 4)
+    """Генерирует пачки комбинаций из похожих и повторяющихся букв (5-7 символов)."""
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    a = random.choice(letters)
+    b = random.choice([x for x in letters if x != a])
+    c = random.choice([x for x in letters if x not in (a, b)])
+    mode = random.randint(1, 6)
 
-    if variant == 1:
-        # Повтор одной буквы + другая на конце (например, ooooop)
-        length = random.randint(4, 6)
-        other = random.choice("abcdefghijklmnopqrstuvwxyz")
-        return (base * length) + other
-    elif variant == 2:
-        # Чередование двух букв (например, ababab)
-        base2 = random.choice("abcdefghijklmnopqrstuvwxyz")
-        length = random.randint(2, 3) * 2
-        return (base + base2) * (length // 2)
-    elif variant == 3:
-        # Leet-замены (например, o0o0o или l1l1l)
-        leet_map = {'o': '0', 'l': '1', 'e': '3', 'a': '4', 's': '5', 't': '7'}
-        if base in leet_map:
-            length = random.randint(2, 3)
-            return (base + leet_map[base]) * length
-        else:
-            return base * random.randint(5, 6)
-    else:
-        # Классический повтор (например, zzzzz)
-        length = random.randint(5, 7)
-        return base * length
+    if mode == 1:
+        # Повтор одной буквы: aaaaa, bbbbbbb
+        return a * random.randint(5, 7)
+    if mode == 2:
+        # Повтор буквы + другая буква на конце: aaaab
+        return (a * random.randint(4, 6)) + b
+    if mode == 3:
+        # Другая буква в начале + повтор: baaaaa
+        return b + (a * random.randint(4, 6))
+    if mode == 4:
+        # Чередование двух букв: ababab, abababab
+        return (a + b) * random.choice([3, 4])
+    if mode == 5:
+        # Двойные буквы с хвостом: aabbcc, aabbdd
+        return (a * 2) + (b * 2) + c
+    # Тройные пары: aaabbb, xxxzzz
+    return (a * 3) + (b * 3)
+
 
 def make_cool_username(base_word):
     variants = [base_word]
-    for letter, num in {'a': '4', 'e': '3', 'i': '1', 'o': '0', 's': '5', 't': '7'}.items():
-        if letter in base_word: variants.append(base_word.replace(letter, num, 1))
+    leet = {"a": "4", "e": "3", "i": "1", "o": "0", "s": "5", "t": "7"}
+    for letter, num in leet.items():
+        if letter in base_word:
+            variants.append(base_word.replace(letter, num, 1))
     variants.append(base_word + random.choice("xyz"))
     variants.append(base_word + str(random.randint(1, 9)))
     return random.choice(variants)
 
+
 def generate_sniper_variants(base_word):
     base_word = base_word.lower().replace("@", "")
     variants = {base_word}
-    for i in range(1, 10): variants.add(f"{base_word}{i}")
-    for char in ['x', 'z', 'v', 'q']: variants.add(f"{base_word}{char}")
-    leet_map = {'a': '4', 'e': '3', 'i': '1', 'o': '0', 's': '5', 't': '7'}
+    for i in range(1, 10):
+        variants.add(f"{base_word}{i}")
+    for char in ["x", "z", "v", "q"]:
+        variants.add(f"{base_word}{char}")
+    leet_map = {"a": "4", "e": "3", "i": "1", "o": "0", "s": "5", "t": "7"}
     for letter, num in leet_map.items():
         if letter in base_word:
             variants.add(base_word.replace(letter, num))
             variants.add(base_word.replace(letter, num, 1))
     for v in list(variants):
-        if len(variants) > 50: break
+        if len(variants) > 50:
+            break
         variants.add(f"{v}{random.randint(1, 9)}")
     return random.sample(list(variants), min(25, len(variants)))
+
 
 async def is_subscribed(user_id: int) -> bool:
     try:
         member = await bot.get_chat_member(chat_id=CHANNEL_ID, user_id=user_id)
-        if member.status in ["member", "administrator", "creator"]: return True
-    except Exception: pass
-    return False
+        return member.status in ["member", "administrator", "creator"]
+    except Exception:
+        return False
+
 
 # ==========================================
 # КЛАВИАТУРЫ
@@ -365,34 +419,43 @@ async def is_subscribed(user_id: int) -> bool:
 def get_reply_menu(is_admin=False):
     keyboard = [
         [KeyboardButton(text="🔍 Поиск"), KeyboardButton(text="👤 Профиль"), KeyboardButton(text="⭐ Избранное")],
-        [KeyboardButton(text="🏁 Рефералы"), KeyboardButton(text="🕵️ Охота")]
+        [KeyboardButton(text="🏁 Рефералы"), KeyboardButton(text="🕵️ Охота")],
     ]
     if is_admin:
         keyboard.append([KeyboardButton(text="⚙️ Админ-панель")])
     return ReplyKeyboardMarkup(keyboard=keyboard, resize_keyboard=True)
 
+
 def get_search_menu():
     builder = InlineKeyboardBuilder()
-    builder.row(InlineKeyboardButton(text="🧠 ИИ-поиск", callback_data="ai_start"),
-                InlineKeyboardButton(text="🎯 Снайпер", callback_data="sniper_start"))
-    builder.row(InlineKeyboardButton(text="🎲 5 Букв", callback_data="f_5_rand"),
-                InlineKeyboardButton(text="🔥 6 Букв", callback_data="f_6_word"),
-                InlineKeyboardButton(text="🎰 Рандом 6", callback_data="f_6_rand"))
-    builder.row(InlineKeyboardButton(text="📖 Поиск слов", callback_data="f_boost"),
-                InlineKeyboardButton(text="🔍 Детектор", callback_data="check_start"))
-    # ОБНОВЛЕННАЯ КНОПКА
-    builder.row(InlineKeyboardButton(text="🔠 Похожие буквы", callback_data="f_same_letters"))
+    builder.row(
+        InlineKeyboardButton(text="🎯 Снайпер", callback_data="sniper_start"),
+        InlineKeyboardButton(text="🔠 Похожие буквы", callback_data="f_same_letters"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="🎲 5 Букв", callback_data="f_5_rand"),
+        InlineKeyboardButton(text="🔥 6 Букв", callback_data="f_6_word"),
+        InlineKeyboardButton(text="🎰 Рандом 6", callback_data="f_6_rand"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="📖 Поиск слов", callback_data="f_boost"),
+        InlineKeyboardButton(text="🔍 Детектор", callback_data="check_start"),
+    )
     builder.row(InlineKeyboardButton(text="🔙 В меню", callback_data="back_to_menu"))
     return builder.as_markup()
+
 
 def get_main_menu():
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(text="🔍 Начать поиск ников", callback_data="open_search"))
-    builder.row(InlineKeyboardButton(text="👤 Профиль", callback_data="my_profile"),
-                InlineKeyboardButton(text="⭐ Избранное", callback_data="my_favs"))
+    builder.row(
+        InlineKeyboardButton(text="👤 Профиль", callback_data="my_profile"),
+        InlineKeyboardButton(text="⭐ Избранное", callback_data="my_favs"),
+    )
     builder.row(InlineKeyboardButton(text="🏁 Гонка Рефералов", callback_data="giveaway_info"))
     builder.row(InlineKeyboardButton(text="🕵️ Охота", callback_data="hunt_check"))
     return builder.as_markup()
+
 
 def get_sub_menu():
     builder = InlineKeyboardBuilder()
@@ -400,14 +463,20 @@ def get_sub_menu():
     builder.row(InlineKeyboardButton(text="✅ Я подписался!", callback_data="check_sub"))
     return builder.as_markup()
 
+
 def get_action_kb(username):
     builder = InlineKeyboardBuilder()
-    builder.row(InlineKeyboardButton(text="❤️ В избранное", callback_data=f"fav_{username}"),
-                InlineKeyboardButton(text="⏳ Бронь", callback_data=f"reserve_{username}"))
-    builder.row(InlineKeyboardButton(text="🎁 Подарить", callback_data=f"gift_{username}"),
-                InlineKeyboardButton(text="📖 Перевод", callback_data=f"trans_{username}"))
+    builder.row(
+        InlineKeyboardButton(text="❤️ В избранное", callback_data=f"fav_{username}"),
+        InlineKeyboardButton(text="⏳ Бронь", callback_data=f"reserve_{username}"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="🎁 Подарить", callback_data=f"gift_{username}"),
+        InlineKeyboardButton(text="📖 Перевод", callback_data=f"trans_{username}"),
+    )
     builder.row(InlineKeyboardButton(text="🛑 СТОП", callback_data="stop_search"))
     return builder.as_markup()
+
 
 # ==========================================
 # ХЕНДЛЕРЫ
@@ -416,7 +485,7 @@ def get_action_kb(username):
 async def start_handler(message: Message, command: CommandObject = None):
     user_id = message.from_user.id
     first_name = message.from_user.first_name or f"User_{user_id}"
-    is_admin = (user_id == SECRET_ADMIN_ID)
+    is_admin = user_id == SECRET_ADMIN_ID
     add_user_to_db(user_id, first_name)
 
     if not await is_subscribed(user_id):
@@ -426,24 +495,28 @@ async def start_handler(message: Message, command: CommandObject = None):
     if command and command.args:
         try:
             referrer_id = int(command.args)
-            if referrer_id != user_id:
-                if process_referral_in_db(referrer_id, user_id):
-                    try: await bot.send_message(referrer_id, f"🎉 По твоей ссылке зашел новый друг! Тебе начислено +10 баллов.")
-                    except: pass
-        except ValueError: pass
+            if referrer_id != user_id and process_referral_in_db(referrer_id, user_id):
+                try:
+                    await bot.send_message(referrer_id, "🎉 По твоей ссылке зашел новый друг! Тебе начислено +10 баллов.")
+                except Exception:
+                    pass
+        except ValueError:
+            pass
 
     text = "🚀 <b>Добро пожаловать в UwasiSearch!</b>\n\n👇 Жми «Поиск» или выбирай действие на клавиатуре:"
     await message.answer(text, reply_markup=get_reply_menu(is_admin), parse_mode="HTML")
     await message.answer("Главное меню:", reply_markup=get_main_menu())
 
-# === ОБРАБОТКА НИЖНЕЙ КЛАВИАТУРЫ ===
+
 @router.message(F.text == "🔍 Поиск")
 async def reply_search_handler(message: Message):
     await message.answer("👇 Выбери режим поиска:", reply_markup=get_search_menu())
 
+
 @router.message(F.text == "🕵️ Охота")
 async def reply_hunt_handler(message: Message):
     await hunt_check_handler_logic(message, message.from_user.id)
+
 
 @router.message(F.text == "👤 Профиль")
 async def reply_profile_handler(message: Message):
@@ -457,22 +530,28 @@ async def reply_profile_handler(message: Message):
             place = f"{i} место"
             break
     ref_link = await create_start_link(bot, str(user_id))
-    text = (f"👤 <b>Твой профиль:</b>\n\n👥 Друзей: {my_count}\n💎 Баллов: {my_count * 10}\n🥇 Место: {place}\n\n🔗 <b>Твоя реф. ссылка:</b>\n<code>{ref_link}</code>")
+    text = (
+        f"👤 <b>Твой профиль:</b>\n\n"
+        f"👥 Друзей: {my_count}\n"
+        f"💎 Баллов: {my_count * 10}\n"
+        f"🥇 Место: {place}\n\n"
+        f"🔗 <b>Твоя реф. ссылка:</b>\n<code>{ref_link}</code>"
+    )
     await message.answer(text, parse_mode="HTML", disable_web_page_preview=True)
+
 
 @router.message(F.text == "⭐ Избранное")
 async def reply_favs_handler(message: Message):
-    user_id = message.from_user.id
-    favs = get_favs_from_db(user_id)
+    favs = get_favs_from_db(message.from_user.id)
     if not favs:
         await message.answer("У тебя пока нет избранных ников.")
     else:
-        text = "⭐ <b>Твои избранные ники:</b>\n\n" + "\n".join([f"• @{f}" for f in favs])
+        text = "⭐ <b>Твои избранные ники:</b>\n\n" + "\n".join(f"• @{f}" for f in favs)
         builder = InlineKeyboardBuilder()
         builder.row(InlineKeyboardButton(text="🗑 Очистить всё", callback_data="clear_all_favs"))
         await message.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
 
-# === ОЧИСТКА ИЗБРАННОГО ===
+
 @router.callback_query(F.data == "clear_all_favs")
 async def clear_all_favs_handler(call: CallbackQuery):
     builder = InlineKeyboardBuilder()
@@ -480,55 +559,72 @@ async def clear_all_favs_handler(call: CallbackQuery):
     builder.row(InlineKeyboardButton(text="❌ Отмена", callback_data="back_to_menu"))
     await call.message.edit_text("⚠️ <b>Ты уверен, что хочешь удалить ВСЕ избранные ники?</b>", reply_markup=builder.as_markup(), parse_mode="HTML")
 
+
 @router.callback_query(F.data == "confirm_clear_favs")
 async def confirm_clear_favs_handler(call: CallbackQuery):
     clear_favs_from_db(call.from_user.id)
     await call.message.edit_text("✅ <b>Избранное полностью очищено!</b>", parse_mode="HTML")
 
+
 @router.message(F.text == "🏁 Рефералы")
 async def reply_giveaway_handler(message: Message):
     await giveaway_info_logic(message)
 
+
 @router.message(F.text == "⚙️ Админ-панель")
 async def reply_admin_handler(message: Message):
-    if message.from_user.id != SECRET_ADMIN_ID: return
+    if message.from_user.id != SECRET_ADMIN_ID:
+        return
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(text="👥 Список юзеров", callback_data="admin_users"))
     builder.row(InlineKeyboardButton(text="🏁 Статистика Рефералов", callback_data="admin_stats"))
     await message.answer("⚙️ <b>Админ-панель:</b>", reply_markup=builder.as_markup(), parse_mode="HTML")
 
+
 @router.callback_query(F.data == "admin_users")
 async def admin_users_handler(call: CallbackQuery):
-    if call.from_user.id != SECRET_ADMIN_ID: return
+    if call.from_user.id != SECRET_ADMIN_ID:
+        return
     users = get_all_users_from_db()
     text = f"👥 <b>Всего юзеров:</b> {len(users)}\n\nПоследние 20:\n"
-    for uid, name in users[-20:]: text += f"• {name} (<code>{uid}</code>)\n"
+    for uid, name in users[-20:]:
+        text += f"• {name} (<code>{uid}</code>)\n"
     await call.message.answer(text, parse_mode="HTML")
+
 
 @router.callback_query(F.data == "admin_stats")
 async def admin_stats_handler(call: CallbackQuery):
-    if call.from_user.id != SECRET_ADMIN_ID: return
+    if call.from_user.id != SECRET_ADMIN_ID:
+        return
     stats = get_referral_stats()
     text = "🏁 <b>Общая статистика рефералов:</b>\n\n"
-    if not stats: text += "Пока пусто."
+    if not stats:
+        text += "Пока пусто."
     else:
-        for i, (uid, count) in enumerate(stats[:10], 1): text += f"{i}. ID {uid} — {count} друзей\n"
+        for i, (uid, count) in enumerate(stats[:10], 1):
+            text += f"{i}. ID {uid} — {count} друзей\n"
     await call.message.answer(text, parse_mode="HTML")
+
 
 async def giveaway_info_logic(message: Message):
     stats = get_referral_stats()
-    text = ("🏁 <b>ГОНКА РЕФЕРАЛОВ (350 STARS)!</b>\n\n🔥 За каждого друга +10 баллов!\n\n"
-            f"📩 <b>Победителю писать:</b> {ADMIN_USERNAME}\n\n👇 <b>Таблица лидеров:</b>\n")
-    if not stats: text += "Пока нет ни одного участника. Стань первым!"
+    text = (
+        "🏁 <b>ГОНКА РЕФЕРАЛОВ (350 STARS)!</b>\n\n🔥 За каждого друга +10 баллов!\n\n"
+        f"📩 <b>Победителю писать:</b> {ADMIN_USERNAME}\n\n👇 <b>Таблица лидеров:</b>\n"
+    )
+    if not stats:
+        text += "Пока нет ни одного участника. Стань первым!"
     else:
         for i, (uid, count) in enumerate(stats[:10], 1):
             medal = "🥇" if i == 1 else "🥈" if i == 2 else "🥉" if i == 3 else "🔹"
             text += f"{medal} {i}. ID {uid} — <b>{count * 10}</b> баллов ({count} друзей)\n"
     await message.answer(text, parse_mode="HTML")
 
+
 @router.callback_query(F.data == "giveaway_info")
 async def giveaway_info_cb(call: CallbackQuery):
     await giveaway_info_logic(call.message)
+
 
 async def hunt_check_handler_logic(message: Message, user_id: int):
     favs = get_favs_from_db(user_id)
@@ -536,10 +632,7 @@ async def hunt_check_handler_logic(message: Message, user_id: int):
         await message.answer("У тебя пусто в избранном. Сначала добавь ники для охоты!")
         return
     await message.answer("🕵️ <i>Начинаю охоту за твоими избранными никами...</i>", parse_mode="HTML")
-    found = []
-    for nick in favs:
-        if await acheck(nick) == "FREE":
-            found.append(nick)
+    found = await check_batch(favs)
     if found:
         text = "🎉 <b>УРА! Твои ники освободились:</b>\n\n"
         for f in found:
@@ -548,87 +641,42 @@ async def hunt_check_handler_logic(message: Message, user_id: int):
     else:
         await message.answer("😔 Пока все твои ники заняты. Попробуй позже.")
 
+
 @router.callback_query(F.data == "hunt_check")
 async def hunt_check_cb(call: CallbackQuery):
     await call.answer()
     await hunt_check_handler_logic(call.message, call.from_user.id)
+
 
 @router.callback_query(F.data.startswith("gift_"))
 async def gift_handler(call: CallbackQuery):
     username = call.data.split("_", 1)[1]
     user_id = call.from_user.id
     ref_link = await create_start_link(bot, str(user_id))
-    text = (f"🎁 <b>Подари ник @{username} другу!</b>\n\nСкопируй ссылку и отправь другу. Когда он зайдет и заберет ник, ты получишь +10 баллов!\n\n<code>{ref_link}</code>\n\n👇 <b>Жми, чтобы поделиться:</b>")
+    text = (
+        f"🎁 <b>Подари ник @{username} другу!</b>\n\nСкопируй ссылку и отправь другу. Когда он зайдет и заберет ник, ты получишь +10 баллов!\n\n"
+        f"<code>{ref_link}</code>\n\n👇 <b>Жми, чтобы поделиться:</b>"
+    )
     share_url = f"https://t.me/share/url?url={ref_link}&text=Держи свободный ник @{username}! Забирай быстрее: https://t.me/{username}"
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(text="📤 Поделиться", url=share_url))
     await call.message.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
 
+
 @router.callback_query(F.data.startswith("reserve_"))
 async def reserve_handler(call: CallbackQuery):
     username = call.data.split("_", 1)[1]
-    user_id = call.from_user.id
-    if reserve_nick(username, user_id):
+    if reserve_nick(username, call.from_user.id):
         await call.answer(f"✅ Ник @{username} забронирован за тобой на 5 минут!", show_alert=True)
     else:
         await call.answer("❌ Ошибка бронирования. Попробуй позже.", show_alert=True)
+
 
 @router.callback_query(F.data == "stop_search")
 async def stop_search_handler(call: CallbackQuery):
     STOP_SEARCH[call.from_user.id] = True
     await call.answer("🛑 Останавливаю поиск...", show_alert=True)
 
-@router.callback_query(F.data == "ai_start")
-async def ai_start(call: CallbackQuery, state: FSMContext):
-    if check_flood(call.from_user.id):
-        await call.answer("Ле бля машина куда разогналась епта не так быстро", show_alert=True)
-        return
-    await state.set_state(AIState.waiting_for_ai_prompt)
-    await call.message.answer("🧠 <b>ИИ-Генератор активирован!</b>\n\nНапиши тему (например: <i>«крипта, неон, космос»</i>):", parse_mode="HTML")
-
-@router.message(AIState.waiting_for_ai_prompt)
-async def ai_process(message: Message, state: FSMContext):
-    if check_flood(message.from_user.id):
-        await message.answer("Ле бля машина куда разогналась епта не так быстро")
-        return
-    await state.clear()
-    prompt = message.text
-    msg = await message.answer("🧠 <i>ИИ думает...</i>", parse_mode="HTML")
-    headers = {"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"}
-    data = {
-        "model": "openrouter/free",
-        "messages": [
-            {"role": "system", "content": "Ты креативный помощник. Придумай 10 коротких ников для Telegram на английском (только буквы, без цифр, длина от 5 до 10 букв). Ответь просто списком через запятую."},
-            {"role": "user", "content": prompt}
-        ]
-    }
-    try:
-        response = await asyncio.to_thread(requests.post, OPENROUTER_URL, headers=headers, json=data, timeout=30)
-        if response.status_code != 200:
-            await msg.edit_text(f"❌ Ошибка API ({response.status_code})")
-            return
-        raw_content = response.json()['choices'][0]['message']['content']
-        words = [w.strip().lower() for w in raw_content.replace("\n", ",").split(",") if w.strip()]
-        await msg.edit_text("🔍 <i>Проверяю ники на свободу...</i>", parse_mode="HTML")
-        free_nicks = []
-        for w in words:
-            clean = ''.join(e for e in w if e.isalnum())
-            if len(clean) >= 5 and await acheck(clean) == "FREE":
-                free_nicks.append(clean)
-                if len(free_nicks) >= 5: break
-        if not free_nicks:
-            await msg.edit_text("😔 Все ники заняты. Попробуй другую тему.")
-            return
-        text = "🧠 <b>ИИ нашел свободные ники:</b>\n\n"
-        for w in free_nicks: text += f"✅ <b>@{w}</b>\n"
-        builder = InlineKeyboardBuilder()
-        for w in free_nicks:
-            builder.row(InlineKeyboardButton(text=f"❤️ @{w}", callback_data=f"fav_{w}"),
-                        InlineKeyboardButton(text=f"⏳ Бронь", callback_data=f"reserve_{w}"))
-        builder.row(InlineKeyboardButton(text="🔙 В меню", callback_data="back_to_menu"))
-        await msg.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
-    except Exception as e:
-        await msg.edit_text(f"❌ Ошибка: {str(e)}")
 
 @router.callback_query(F.data.startswith("f_"))
 async def find_handler(call: CallbackQuery):
@@ -645,38 +693,54 @@ async def find_handler(call: CallbackQuery):
     STOP_SEARCH[user_id] = False
 
     if data[1] == "boost":
-        mode, length, check_count = "boost", 0, 25
-        await call.message.edit_text("📖 <b>Поиск слов...</b>", parse_mode="HTML")
+        mode, length, total_checks, batch_size = "boost", 0, 64, 16
+        await call.message.edit_text("📖 <b>Быстрый поиск слов...</b>", parse_mode="HTML")
     elif data[1] == "same" and data[2] == "letters":
-        mode, length, check_count = "same_letters", 0, 25
-        await call.message.edit_text("🔠 <b>Ищу ники из похожих букв...</b>", parse_mode="HTML")
+        mode, length, total_checks, batch_size = "same_letters", 0, 128, 16
+        await call.message.edit_text("🔠 <b>Массово сканирую похожие буквы...</b>", parse_mode="HTML")
     else:
-        length, mode, check_count = int(data[1]), data[2], 25
-        await call.message.edit_text(f"🔍 <b>Сканирую...</b>", parse_mode="HTML")
+        length, mode, total_checks, batch_size = int(data[1]), data[2], 64, 16
+        await call.message.edit_text("🔍 <b>Быстрое сканирование...</b>", parse_mode="HTML")
 
-    found_count = 0
-    for _ in range(check_count):
+    found_nicks = []
+    seen = set()
+    word_pool = [w for w in ALL_WORDS if 5 <= len(w) <= 10 and w.isalpha()] or ALL_WORDS
+
+    for _ in range(0, total_checks, batch_size):
         if STOP_SEARCH.get(user_id, False):
             await call.message.answer("🛑 Поиск остановлен.", parse_mode="HTML")
             break
-        if mode == "rand": username = gen_random(length)
-        elif mode == "word": username = make_cool_username(random.choice(ALL_WORDS))[:6]
-        elif mode == "boost":
-            candidates = [w for w in ALL_WORDS if 5 <= len(w) <= 10 and w.isalpha()]
-            if not candidates: candidates = ALL_WORDS
-            username = make_cool_username(random.choice(candidates))[:10]
-        elif mode == "same_letters":
-            username = gen_almost_same_letters() # ИСПОЛЬЗУЕМ НОВУЮ ФУНКЦИЮ
 
-        if await acheck(username) == "FREE":
-            found_count += 1
-            await call.message.answer(f"✅ <b>@{username}</b> — СВОБОДЕН!\n👉 https://t.me/{username}", reply_markup=get_action_kb(username), parse_mode="HTML")
-            await asyncio.sleep(1)
-        await asyncio.sleep(0.4)
+        batch = []
+        while len(batch) < batch_size:
+            if mode == "rand":
+                u = gen_random(length)
+            elif mode == "word":
+                u = make_cool_username(random.choice(word_pool))[:6]
+            elif mode == "boost":
+                u = make_cool_username(random.choice(word_pool))[:10]
+            else:
+                u = gen_almost_same_letters()
+            if u not in seen:
+                seen.add(u)
+                batch.append(u)
 
-    if found_count == 0 and not STOP_SEARCH.get(user_id, False):
+        free_in_batch = await check_batch(batch)
+        for username in free_in_batch:
+            if STOP_SEARCH.get(user_id, False):
+                break
+            found_nicks.append(username)
+            await call.message.answer(
+                f"✅ <b>@{username}</b> — СВОБОДЕН!\n👉 https://t.me/{username}",
+                reply_markup=get_action_kb(username),
+                parse_mode="HTML",
+            )
+            await asyncio.sleep(0.05)
+
+    if len(found_nicks) == 0 and not STOP_SEARCH.get(user_id, False):
         await call.message.answer("😔 <b>Ничего не нашёл.</b>", parse_mode="HTML")
     await call.message.answer("Выбери режим:", reply_markup=get_search_menu())
+
 
 @router.message(SniperState.waiting_for_word)
 async def sniper_process(message: Message, state: FSMContext):
@@ -694,19 +758,26 @@ async def sniper_process(message: Message, state: FSMContext):
     variants = generate_sniper_variants(word)
     found_count = 0
 
-    for username in variants:
+    for i in range(0, len(variants), 12):
         if STOP_SEARCH.get(user_id, False):
             await message.answer("🛑 Поиск остановлен.", parse_mode="HTML")
             break
-        if await acheck(username) == "FREE":
+        free_in_batch = await check_batch(variants[i : i + 12])
+        for username in free_in_batch:
+            if STOP_SEARCH.get(user_id, False):
+                break
             found_count += 1
-            await message.answer(f"✅ <b>@{username}</b> — СВОБОДЕН!\n👉 https://t.me/{username}", reply_markup=get_action_kb(username), parse_mode="HTML")
-            await asyncio.sleep(1)
-        await asyncio.sleep(0.3)
+            await message.answer(
+                f"✅ <b>@{username}</b> — СВОБОДЕН!\n👉 https://t.me/{username}",
+                reply_markup=get_action_kb(username),
+                parse_mode="HTML",
+            )
+            await asyncio.sleep(0.05)
 
     if found_count == 0 and not STOP_SEARCH.get(user_id, False):
         await message.answer(f"😔 <b>По слову {word} ничего нет.</b>", parse_mode="HTML")
     await message.answer("Выбери режим:", reply_markup=get_main_menu())
+
 
 @router.callback_query(F.data.startswith("fav_"))
 async def add_fav(call: CallbackQuery):
@@ -716,6 +787,7 @@ async def add_fav(call: CallbackQuery):
     else:
         await call.answer("Уже в избранном.", show_alert=True)
 
+
 @router.callback_query(F.data.startswith("trans_"))
 async def translate_handler(call: CallbackQuery):
     word = call.data.split("_", 1)[1]
@@ -723,6 +795,7 @@ async def translate_handler(call: CallbackQuery):
     translation = await asyncio.to_thread(get_translation, word)
     text = f"📖 <b>Что значит @{word}?</b>\n\n🇬🇧 <b>{word}</b>\n🇷🇺 <b>{translation}</b>"
     await call.message.answer(text, parse_mode="HTML")
+
 
 @router.callback_query(F.data == "sniper_start")
 async def sniper_start(call: CallbackQuery, state: FSMContext):
@@ -732,6 +805,7 @@ async def sniper_start(call: CallbackQuery, state: FSMContext):
     await state.set_state(SniperState.waiting_for_word)
     await call.message.answer("🎯 <b>Снайпер активирован!</b>\n\nНапиши слово:", parse_mode="HTML")
 
+
 @router.callback_query(F.data == "check_start")
 async def check_start(call: CallbackQuery, state: FSMContext):
     if check_flood(call.from_user.id):
@@ -739,6 +813,7 @@ async def check_start(call: CallbackQuery, state: FSMContext):
         return
     await state.set_state(CheckState.waiting_for_check)
     await call.message.answer("🔍 <b>Ник-Детектор активирован!</b>\n\nНапиши ник:", parse_mode="HTML")
+
 
 @router.message(CheckState.waiting_for_check)
 async def check_process(message: Message, state: FSMContext):
@@ -754,28 +829,43 @@ async def check_process(message: Message, state: FSMContext):
     tg_status = await asyncio.to_thread(check_telegram, word)
     frag_status, price = await asyncio.to_thread(check_fragment_status, word)
 
-    if tg_status == "FREE": status_text = "✅ <b>СВОБОДЕН</b>"
-    elif tg_status == "RESERVED": status_text = "⏳ <b>ЗАБРОНИРОВАН</b>"
-    elif tg_status == "UNKNOWN": status_text = "⚠️ <b>Не удалось проверить</b>"
-    else: status_text = "❌ <b>ЗАНЯТ</b>"
+    if tg_status == "FREE":
+        status_text = "✅ <b>СВОБОДЕН (по веб-проверке)</b>"
+    elif tg_status == "RESERVED":
+        status_text = "⏳ <b>ЗАБРОНИРОВАН</b>"
+    elif tg_status == "UNKNOWN":
+        status_text = "⚠️ <b>Не удалось проверить</b>"
+    else:
+        status_text = "❌ <b>ЗАНЯТ</b>"
 
     frag_text = "❌ <b>Нет на Fragment</b>"
-    if frag_status == "FOR_SALE": frag_text = "💰 <b>Продается</b>" + (f" (~{price} TON)" if price else "")
-    elif frag_status == "SOLD": frag_text = "🔒 <b>Продан на Fragment</b>"
-    elif frag_status == "ON_FRAGMENT": frag_text = "💎 <b>Есть на Fragment</b>"
+    if frag_status == "FOR_SALE":
+        frag_text = "💰 <b>Продается</b>" + (f" (~{price} TON)" if price else "")
+    elif frag_status == "SOLD":
+        frag_text = "🔒 <b>Продан на Fragment</b>"
+    elif frag_status == "ON_FRAGMENT":
+        frag_text = "💎 <b>Есть на Fragment</b>"
 
     really_free = tg_status == "FREE" and frag_status == "NOT_ON_FRAGMENT"
-    text = f"🕵️ <b>Досье на @{word}:</b>\n\n📱 <b>TG:</b> {status_text}\n💎 <b>Fragment:</b> {frag_text}"
+    text = (
+        f"🕵️ <b>Досье на @{word}:</b>\n\n"
+        f"📱 <b>TG:</b> {status_text}\n"
+        f"💎 <b>Fragment:</b> {frag_text}\n"
+        f"ℹ️ <i>Веб-чек не гарантирует 100% возможность занять юз в клиенте (часть юзов в резерве/карантине TG).</i>"
+    )
     await message.answer(text, reply_markup=get_action_kb(word) if really_free else None, parse_mode="HTML")
     await message.answer("Выбери режим:", reply_markup=get_main_menu())
+
 
 @router.callback_query(F.data == "open_search")
 async def open_search_cb(call: CallbackQuery):
     await call.message.edit_text("👇 Выбери режим поиска:", reply_markup=get_search_menu())
 
+
 @router.callback_query(F.data == "back_to_menu")
 async def back_to_menu_handler(call: CallbackQuery):
     await call.message.edit_text("👇 Главное меню:", reply_markup=get_main_menu())
+
 
 @router.callback_query(F.data == "check_sub")
 async def check_sub_handler(call: CallbackQuery):
@@ -784,7 +874,12 @@ async def check_sub_handler(call: CallbackQuery):
     else:
         await call.answer("❌ Бот не видит тебя в канале!", show_alert=True)
 
+
 async def main():
     Thread(target=run_fake_server, daemon=True).start()
-    print("БОТ ЗАПУЩЕН! (строгая проверка: Telegram + Fragment, поиск похожих букв)")
-    await dp.start_polling
+    print("БОТ ЗАПУЩЕН! (без ИИ, быстрый скан, улучшенные похожие буквы)")
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
