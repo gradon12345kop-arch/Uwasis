@@ -5,10 +5,11 @@ import random
 import re
 import sqlite3
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from threading import Thread
+import signal
+import sys
 
 import aiohttp
+from aiohttp import web
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
@@ -30,7 +31,7 @@ except Exception:
 # ==========================================
 # ТВОИ ДАННЫЕ
 # ==========================================
-BOT_TOKEN = os.getenv("BOT_TOKEN", "8505647675:AAEzw6ymrZ-Qota90XyEVtsxxqNt8jTojvw") # ЗАМЕНИ НА НОВЫЙ ТОКЕН!
+BOT_TOKEN = os.getenv("BOT_TOKEN", "8505647675:AAEzw6ymrZ-Qota90XyEVtsxxqNt8jTojvw") # ОБЯЗАТЕЛЬНО ЗАМЕНИ НА НОВЫЙ!
 CHANNEL_ID = os.getenv("CHANNEL_ID", "-1003989058908")
 CHANNEL_LINK = "https://t.me/CryptoUwasi"
 ADMIN_USERNAME = "@probeable"
@@ -44,24 +45,24 @@ router = Router()
 dp.include_router(router)
 
 HTTP = None
+WEB_RUNNER = None
 
 
 # ==========================================
-# ВЕБ-СЕРВЕР ДЛЯ ХОСТИНГА
+# ВЕБ-СЕРВЕР ДЛЯ ХОСТИНГА (АСИНХРОННЫЙ)
 # ==========================================
-class WebServer(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"Bot is alive!")
+async def health_check(request):
+    return web.Response(text="Bot is alive!")
 
-    def log_message(self, format, *args):
-        return
-
-
-def run_fake_server():
+async def start_web_server():
+    app = web.Application()
+    app.router.add_get('/', health_check)
+    runner = web.AppRunner(app)
+    await runner.setup()
     port = int(os.getenv("PORT", 8080))
-    HTTPServer(("0.0.0.0", port), WebServer).serve_forever()
+    site = web.TCPSite(runner, '0.0.0.0', port)
+    await site.start()
+    print(f"Веб-сервер запущен на порту {port}")
 
 
 # ==========================================
@@ -612,7 +613,6 @@ async def menu_cmd(message: Message, state: FSMContext):
     await message.answer(main_text(), reply_markup=kb_main(message.from_user.id == SECRET_ADMIN_ID), parse_mode="HTML")
 
 
-# ВАЖНО: Стейты (ожидание ввода) должны идти ДО меню, чтобы перехватывать текст
 @router.message(SniperState.waiting_for_word)
 async def sniper_process(message: Message, state: FSMContext):
     if check_flood(message.from_user.id):
@@ -801,9 +801,6 @@ async def sniper_start(call: CallbackQuery, state: FSMContext):
     await show(call, "<b>🎯 Снайпер</b>\n\nНапиши слово (3–12 символов) — я проверю его вариации.", kb_back())
 
 
-# ==========================================
-# ДЕТЕКТОР
-# ==========================================
 async def fragment_appraisal(u):
     try:
         async with HTTP.get(f"https://api-namecatcher.rocketname.com/public/score/{u}?lang=ru") as r:
@@ -835,9 +832,6 @@ async def check_start(call: CallbackQuery, state: FSMContext):
     await render_detector(call, state)
 
 
-# ==========================================
-# КАРТОЧКА НИКА: ИЗБРАННОЕ / БРОНЬ / ПОДАРОК / ПЕРЕВОД
-# ==========================================
 @router.callback_query(F.data.startswith("fav_"))
 async def add_fav(call: CallbackQuery):
     username = call.data.split("_", 1)[1]
@@ -886,9 +880,6 @@ async def translate_handler(call: CallbackQuery):
                               parse_mode="HTML", disable_web_page_preview=True)
 
 
-# ==========================================
-# ИЗБРАННОЕ / ОХОТА
-# ==========================================
 async def render_favs(event):
     favs = get_favs_from_db(event.from_user.id)
     if not favs:
@@ -942,9 +933,6 @@ async def hunt_check_cb(call: CallbackQuery):
     await show(call, text, kb_back([[InlineKeyboardButton(text="⭐ Избранное", callback_data="nav:favs")]]))
 
 
-# ==========================================
-# ПРОФИЛЬ / РЕФЕРАЛЫ / АДМИНКА
-# ==========================================
 async def render_profile(event):
     user_id = event.from_user.id
     stats = get_referral_stats()
@@ -1037,9 +1025,6 @@ async def admin_stats_handler(call: CallbackQuery):
     await call.message.answer(text, parse_mode="HTML")
 
 
-# ==========================================
-# ЗАПАСНОЙ ХЕНДЛЕР
-# ==========================================
 @router.message(F.chat.type == "private")
 async def fallback_handler(message: Message):
     await install_reply_kb(message)
@@ -1047,28 +1032,46 @@ async def fallback_handler(message: Message):
 
 
 # ==========================================
-# ЗАПУСК
+# ЗАПУСК И ОБРАБОТКА СИГНАЛОВ ОСТАНОВКИ
 # ==========================================
 async def main():
     global HTTP
+    
+    # Перехватываем SIGTERM, чтобы бот не висел зомби
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, lambda: asyncio.create_task(shutdown()))
+
     HTTP = aiohttp.ClientSession(
         timeout=aiohttp.ClientTimeout(total=6),
         headers=HEADERS,
         connector=aiohttp.TCPConnector(limit=200, ttl_dns_cache=300),
     )
-    Thread(target=run_fake_server, daemon=True).start()
+    
+    await start_web_server()
+    
     await bot.set_my_commands([BotCommand(command="start", description="Запустить бота"),
                                BotCommand(command="menu", description="Главное меню")])
     
-    # УБРАНО: await bot.set_chat_menu_button(menu_button=MenuButtonCommands()) 
-    # Теперь кнопка Mini App не будет вылезать принудительно
-    
-    print("БОТ ЗАПУЩЕН!")
+    print("БОТ ЗАПУЩЕН И ГОТОВ К РАБОТЕ!")
     try:
-        await dp.start_polling(bot)
+        await dp.start_polling(bot, polling_timeout=30, handle_as_tasks=True)
+    except Exception as e:
+        print(f"Ошибка при работе бота: {e}")
     finally:
         await HTTP.close()
 
 
+async def shutdown():
+    print("Получен сигнал остановки (SIGTERM). Завершаю работу...")
+    await bot.session.close()
+    if HTTP:
+        await HTTP.close()
+    sys.exit(0)
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit):
+        pass
