@@ -787,7 +787,4 @@ async def check_sub_handler(call: CallbackQuery):
 async def main():
     Thread(target=run_fake_server, daemon=True).start()
     print("БОТ ЗАПУЩЕН! (строгая проверка: Telegram + Fragment, поиск похожих букв)")
-    await dp.start_polling(bot)
-
-if __name__ == "__main__":
-    asyncio.run(main())
+    await dp.start_polling
