@@ -15,8 +15,7 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton,
-                           KeyboardButton, MenuButtonCommands, Message,
-                           ReplyKeyboardMarkup)
+                           KeyboardButton, Message, ReplyKeyboardMarkup)
 from aiogram.utils.deep_linking import create_start_link
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
@@ -31,7 +30,7 @@ except Exception:
 # ==========================================
 # ТВОИ ДАННЫЕ
 # ==========================================
-BOT_TOKEN = os.getenv("BOT_TOKEN", "8505647675:AAEzw6ymrZ-Qota90XyEVtsxxqNt8jTojvw")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "8505647675:AAEzw6ymrZ-Qota90XyEVtsxxqNt8jTojvw") # ЗАМЕНИ НА НОВЫЙ ТОКЕН!
 CHANNEL_ID = os.getenv("CHANNEL_ID", "-1003989058908")
 CHANNEL_LINK = "https://t.me/CryptoUwasi"
 ADMIN_USERNAME = "@probeable"
@@ -44,7 +43,7 @@ dp = Dispatcher()
 router = Router()
 dp.include_router(router)
 
-HTTP = None  # aiohttp.ClientSession, создаётся в main()
+HTTP = None
 
 
 # ==========================================
@@ -146,7 +145,6 @@ def process_referral_in_db(referrer_id, referred_id):
 
 
 def get_referral_stats():
-    """[(user_id, count, name)] по убыванию."""
     with get_conn() as conn:
         return conn.execute("""SELECT r.referrer_id, COUNT(r.referred_id) AS cnt,
                                       COALESCE(u.first_name, 'ID ' || r.referrer_id)
@@ -198,32 +196,28 @@ def check_flood(user_id):
 
 
 # ==========================================
-# ПРОВЕРКА ЮЗОВ (быстрая, асинхронная)
+# ПРОВЕРКА ЮЗОВ
 # ==========================================
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Accept-Language": "en-US,en;q=0.9",
 }
 WEB_SEM = asyncio.Semaphore(40)
-CONCURRENCY = 30          # сколько ников проверяется одновременно в одном поиске
-MAX_SEARCH_TIME = 100     # секунд на один поиск
-CACHE = {}                # username -> (status, ts)
+CONCURRENCY = 30
+MAX_SEARCH_TIME = 100
+CACHE = {}
 CACHE_TTL_TAKEN = 1800
 CACHE_TTL_FREE = 60
 REDIRECTS = (301, 302, 303, 307, 308)
 
 
 def valid_username(u):
-    """Telegram: 5-32 символа, латиница/цифры/_, начинается с буквы, не кончается на _."""
     if not re.fullmatch(r"[a-z][a-z0-9_]{4,31}", u) or u.endswith("_") or "__" in u:
         return False
-    # на "bot" заканчиваются только боты, "telegram" в нике зарезервирован
     return not u.endswith("bot") and "telegram" not in u
 
 
 async def tg_web(u, domain="t.me"):
-    """FREE / TAKEN / UNKNOWN. FREE ставится только если страница опознана как шаблон
-    свободного юза. Ошибки, лимиты, странные страницы -> UNKNOWN (ник не выдаётся)."""
     async with WEB_SEM:
         for _ in range(2):
             try:
@@ -245,7 +239,6 @@ async def tg_web(u, domain="t.me"):
 
 
 async def on_fragment(u):
-    """True - ник есть на Fragment (аукцион/продажа/продан), False - нет, None - ошибка."""
     async with WEB_SEM:
         for _ in range(2):
             try:
@@ -262,17 +255,14 @@ async def on_fragment(u):
 
 
 async def _check_uncached(u):
-    # шаг 1: t.me
     web = await tg_web(u)
     if web != "FREE":
         return "TAKEN" if web == "TAKEN" else "UNKNOWN"
-    # шаг 2: Fragment (продаётся / аукцион / продан -> не выдаём)
     fr = await on_fragment(u)
     if fr is True:
         return "FRAGMENT"
     if fr is None:
         return "UNKNOWN"
-    # шаг 3: независимое подтверждение через второй домен (отсекает глюки и лимиты)
     web2 = await tg_web(u, "telegram.me")
     if web2 == "UNKNOWN":
         await asyncio.sleep(0.7)
@@ -283,7 +273,6 @@ async def _check_uncached(u):
 
 
 async def check_username(u):
-    """FREE_WEB — можно брать. Всё остальное — нет."""
     if not valid_username(u):
         return "INVALID"
     if is_nick_reserved(u):
@@ -362,7 +351,7 @@ MODES = {
 
 
 # ==========================================
-# КЛАВИАТУРЫ (всё inline — прилипает к сообщению, ничего снизу не висит)
+# КЛАВИАТУРЫ
 # ==========================================
 def kb_main(is_admin=False):
     b = InlineKeyboardBuilder()
@@ -405,14 +394,7 @@ def kb_sub():
     return b.as_markup()
 
 
-def kb_stop():
-    b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="🛑 Остановить", callback_data="stop_search"))
-    return b.as_markup()
-
-
 def kb_reply():
-    """Нижнее меню (как в обычных ботах), закреплено под полем ввода."""
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text="🔎 Поиск"), KeyboardButton(text="👤 Профиль"), KeyboardButton(text="⭐ Избранное")],
                   [KeyboardButton(text="🏆 Рефералы"), KeyboardButton(text="🕵️ Детектор")]],
@@ -420,7 +402,6 @@ def kb_reply():
 
 
 def kb_results(found, running, again_cb=None):
-    """Одна клавиатура на всю выдачу: строка на каждый ник [@ник][❤️][⏳][🎁]."""
     b = InlineKeyboardBuilder()
     for u in found:
         b.row(InlineKeyboardButton(text=f"@{u}", url=f"https://t.me/{u}"),
@@ -437,7 +418,6 @@ def kb_results(found, running, again_cb=None):
 
 
 def nick_link(username):
-    """Кликабельный ник: тап открывает t.me/ник, зажатие — копирует."""
     return f'<a href="https://t.me/{username}">@{username}</a>'
 
 
@@ -445,7 +425,6 @@ def nick_link(username):
 # ХЕЛПЕРЫ ИНТЕРФЕЙСА
 # ==========================================
 async def show(event, text, kb=None):
-    """Callback -> редактируем то же сообщение (чистая навигация). Message -> новое."""
     if isinstance(event, CallbackQuery):
         try:
             await event.message.edit_text(text, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
@@ -465,7 +444,6 @@ async def safe_edit(msg, text, kb=None):
 
 
 async def install_reply_kb(message: Message):
-    """Ставит наше нижнее меню (заменяет старое, если оно осталось)."""
     try:
         await message.answer("🦅 <b>UwasiSearch</b> — меню внизу 👇", reply_markup=kb_reply(), parse_mode="HTML")
     except Exception:
@@ -523,7 +501,7 @@ def results_text(title, checked, total, found, target, secs, state="run"):
     elif state == "run":
         lines.append("\n<i>Свободные появятся здесь списком.</i>")
     else:
-        lines.append("\n😔 Свободных не нашёл. Попробуй ещё раз — «Красивые» обычно дают больше.")
+        lines.append("\n😔 Свободных не нашёл. Попробуй ещё раз.")
     return "\n".join(lines)
 
 
@@ -634,6 +612,75 @@ async def menu_cmd(message: Message, state: FSMContext):
     await message.answer(main_text(), reply_markup=kb_main(message.from_user.id == SECRET_ADMIN_ID), parse_mode="HTML")
 
 
+# ВАЖНО: Стейты (ожидание ввода) должны идти ДО меню, чтобы перехватывать текст
+@router.message(SniperState.waiting_for_word)
+async def sniper_process(message: Message, state: FSMContext):
+    if check_flood(message.from_user.id):
+        await message.answer(FLOOD_TEXT)
+        return
+    word = re.sub(r"[^a-z0-9_]", "", (message.text or "").strip().lower())
+    if not (3 <= len(word) <= 12):
+        await message.answer("❌ Напиши слово от 3 до 12 символов (латиница/цифры).")
+        return
+    await state.clear()
+    if message.from_user.id in ACTIVE:
+        await message.answer("Поиск уже идёт — останови его кнопкой 🛑")
+        return
+    variants = sniper_variants(word)
+    if not variants:
+        await message.answer("😔 Из этого слова не получается валидных ников. Попробуй другое.", reply_markup=kb_back())
+        return
+    it = iter(variants)
+    await run_search(message, message.from_user.id, f"🎯 Снайпер: {html.escape(word)}",
+                     lambda: next(it, None), 10, len(variants), "sniper_start")
+
+
+@router.message(CheckState.waiting_for_check)
+async def check_process(message: Message, state: FSMContext):
+    if check_flood(message.from_user.id):
+        await message.answer(FLOOD_TEXT)
+        return
+    word = re.sub(r"[^a-z0-9_]", "", (message.text or "").strip().lower().replace("@", ""))
+    if word.endswith("bot"):
+        await message.answer("❌ Юзы, оканчивающиеся на <b>bot</b>, Telegram держит для ботов.", parse_mode="HTML")
+        return
+    if not valid_username(word):
+        await message.answer("❌ Ник должен быть 5–32 символа: латиница, цифры, _, начинаться с буквы.")
+        return
+    await state.clear()
+    wait = await message.answer("🕵️ <i>Проверяю...</i>", parse_mode="HTML")
+
+    web, frag, price = await asyncio.gather(tg_web(word), on_fragment(word), fragment_appraisal(word))
+    reserved = is_nick_reserved(word)
+
+    web_txt = {"FREE": "✅ свободен", "TAKEN": "❌ занят"}.get(web, "⚠️ не удалось проверить")
+    if frag is True:
+        frag_txt = "💎 есть на Fragment" + (f" · оценка ~{price} TON" if price else "")
+    elif frag is False:
+        frag_txt = "➖ нет на Fragment"
+    else:
+        frag_txt = "⚠️ не удалось проверить"
+
+    can_take = (not reserved and web == "FREE" and frag is False)
+    verdict = "✅ <b>Можно занять</b>" if can_take else "❌ <b>Занять нельзя</b>"
+    if can_take:
+        verdict += "\n<i>⚠️ Это веб-проверка — редкие зарезервированные юзы могут оказаться недоступными.</i>"
+    if reserved:
+        verdict = "⏳ <b>Забронирован в боте</b>"
+
+    text = (f"<b>🕵️ Досье на</b> {nick_link(word)}\n\n"
+            f"📱 Telegram (веб): {web_txt}\n"
+            f"💎 Fragment: {frag_txt}\n\n"
+            f"━━━━━━━━━━━━━━\n{verdict}")
+    b = InlineKeyboardBuilder()
+    if can_take:
+        b.row(InlineKeyboardButton(text="🔗 Открыть", url=f"https://t.me/{word}"),
+              InlineKeyboardButton(text="❤️ В избранное", callback_data=f"fav_{word}"))
+    b.row(InlineKeyboardButton(text="🔁 Другой ник", callback_data="nav:detector"),
+          InlineKeyboardButton(text="🏠 Меню", callback_data="nav:main"))
+    await safe_edit(wait, text, b.as_markup())
+
+
 MENU_ACTIONS = {"Поиск": "search", "Детектор": "detector", "Избранное": "favs",
                 "Рефералы": "ref", "Профиль": "profile", "Охота": "favs"}
 NEW_LABELS = {"🔎 Поиск", "👤 Профиль", "⭐ Избранное", "🏆 Рефералы", "🕵️ Детектор"}
@@ -651,10 +698,9 @@ def menu_action(text):
 
 @router.message(F.text.func(lambda t: menu_action(t) is not None))
 async def reply_menu_handler(message: Message, state: FSMContext):
-    """Кнопки нижнего меню (и старые тоже). Идёт раньше состояний, поэтому сбрасывает их."""
     await state.clear()
     if message.text.strip() not in NEW_LABELS:
-        await install_reply_kb(message)  # у юзера старое меню — подменяем новым
+        await install_reply_kb(message)
     act = menu_action(message.text)
     if act == "search":
         await render_search(message)
@@ -693,7 +739,7 @@ async def render_search(event):
             "📖 <b>Поиск слов</b> — настоящие слова и их вариации\n"
             "🎯 <b>Снайпер</b> — вариации твоего слова\n"
             "🎲 <b>Рандом</b> — случайные комбинации\n\n"
-            "<i>Бот проверяет десятки ников одновременно и сразу присылает свободные.</i>")
+            "<i>Бот проверяет десятки ников одновременно.</i>")
     await show(event, text, kb_search())
 
 
@@ -709,14 +755,11 @@ async def nav_help(call: CallbackQuery):
     await call.answer()
     text = ("<b>ℹ️ Как это работает</b>\n\n"
             "1️⃣ Бот генерирует ники и проверяет их параллельно.\n"
-            "2️⃣ Ники, которые есть на <b>Fragment</b> (продаются/проданы), отбрасываются.\n"
-            "3️⃣ Каждый кандидат проверяется дважды (t.me и telegram.me) — глюки и лимиты отсеиваются.\n\n"
-            "<b>Выдача:</b> все найденные ники — одним сообщением, под каждым строка кнопок.\n"
+            "2️⃣ Ники с <b>Fragment</b> отбрасываются.\n"
+            "3️⃣ Каждый кандидат проверяется дважды (t.me и telegram.me).\n\n"
+            "<b>Выдача:</b> все найденные ники — одним сообщением.\n"
             "• тап по нику — открыть, зажать — скопировать\n"
-            "• ❤️ избранное · ⏳ бронь · 🎁 подарить\n\n"
-            f"{mode_line()}\n\n"
-            "<i>Страница t.me не показывает зарезервированные/забаненные юзы — "
-            "иногда они выглядят «свободными», но занять их нельзя. Это ограничение веб-проверки.</i>")
+            "• ❤️ избранное · ⏳ бронь · 🎁 подарить")
     await show(call, text, kb_back())
 
 
@@ -726,9 +769,6 @@ async def stop_search_handler(call: CallbackQuery):
     await call.answer("🛑 Останавливаю...")
 
 
-# ==========================================
-# ПОИСК
-# ==========================================
 @router.callback_query(F.data.startswith("s:"))
 async def search_mode_handler(call: CallbackQuery, state: FSMContext):
     await state.clear()
@@ -758,30 +798,7 @@ async def sniper_start(call: CallbackQuery, state: FSMContext):
     if not await require_sub(call):
         return
     await state.set_state(SniperState.waiting_for_word)
-    await show(call, "<b>🎯 Снайпер</b>\n\nНапиши слово (3–12 символов) — я проверю его вариации: "
-                     "цифры, приставки, суффиксы, leet.\n\n<i>Например: <code>nova</code></i>", kb_back())
-
-
-@router.message(SniperState.waiting_for_word)
-async def sniper_process(message: Message, state: FSMContext):
-    if check_flood(message.from_user.id):
-        await message.answer(FLOOD_TEXT)
-        return
-    word = re.sub(r"[^a-z0-9_]", "", (message.text or "").strip().lower())
-    if not (3 <= len(word) <= 12):
-        await message.answer("❌ Напиши слово от 3 до 12 символов (латиница/цифры).")
-        return
-    await state.clear()
-    if message.from_user.id in ACTIVE:
-        await message.answer("Поиск уже идёт — останови его кнопкой 🛑")
-        return
-    variants = sniper_variants(word)
-    if not variants:
-        await message.answer("😔 Из этого слова не получается валидных ников. Попробуй другое.", reply_markup=kb_back())
-        return
-    it = iter(variants)
-    await run_search(message, message.from_user.id, f"🎯 Снайпер: {html.escape(word)}",
-                     lambda: next(it, None), 10, len(variants), "sniper_start")
+    await show(call, "<b>🎯 Снайпер</b>\n\nНапиши слово (3–12 символов) — я проверю его вариации.", kb_back())
 
 
 # ==========================================
@@ -816,52 +833,6 @@ async def render_detector(event, state: FSMContext):
 @router.callback_query(F.data == "nav:detector")
 async def check_start(call: CallbackQuery, state: FSMContext):
     await render_detector(call, state)
-
-
-@router.message(CheckState.waiting_for_check)
-async def check_process(message: Message, state: FSMContext):
-    if check_flood(message.from_user.id):
-        await message.answer(FLOOD_TEXT)
-        return
-    word = re.sub(r"[^a-z0-9_]", "", (message.text or "").strip().lower().replace("@", ""))
-    if word.endswith("bot"):
-        await message.answer("❌ Юзы, оканчивающиеся на <b>bot</b>, Telegram держит для ботов — на аккаунт или канал их не взять.", parse_mode="HTML")
-        return
-    if not valid_username(word):
-        await message.answer("❌ Ник должен быть 5–32 символа: латиница, цифры, _, начинаться с буквы.")
-        return
-    await state.clear()
-    wait = await message.answer("🕵️ <i>Проверяю...</i>", parse_mode="HTML")
-
-    web, frag, price = await asyncio.gather(tg_web(word), on_fragment(word), fragment_appraisal(word))
-    reserved = is_nick_reserved(word)
-
-    web_txt = {"FREE": "✅ свободен", "TAKEN": "❌ занят"}.get(web, "⚠️ не удалось проверить")
-    if frag is True:
-        frag_txt = "💎 есть на Fragment" + (f" · оценка ~{price} TON" if price else "")
-    elif frag is False:
-        frag_txt = "➖ нет на Fragment"
-    else:
-        frag_txt = "⚠️ не удалось проверить"
-
-    can_take = (not reserved and web == "FREE" and frag is False)
-    verdict = "✅ <b>Можно занять</b>" if can_take else "❌ <b>Занять нельзя</b>"
-    if can_take:
-        verdict += "\n<i>⚠️ Это веб-проверка — редкие зарезервированные юзы могут оказаться недоступными.</i>"
-    if reserved:
-        verdict = "⏳ <b>Забронирован в боте</b>"
-
-    text = (f"<b>🕵️ Досье на</b> {nick_link(word)}\n\n"
-            f"📱 Telegram (веб): {web_txt}\n"
-            f"💎 Fragment: {frag_txt}\n\n"
-            f"━━━━━━━━━━━━━━\n{verdict}")
-    b = InlineKeyboardBuilder()
-    if can_take:
-        b.row(InlineKeyboardButton(text="🔗 Открыть", url=f"https://t.me/{word}"),
-              InlineKeyboardButton(text="❤️ В избранное", callback_data=f"fav_{word}"))
-    b.row(InlineKeyboardButton(text="🔁 Другой ник", callback_data="nav:detector"),
-          InlineKeyboardButton(text="🏠 Меню", callback_data="nav:main"))
-    await safe_edit(wait, text, b.as_markup())
 
 
 # ==========================================
@@ -1067,9 +1038,7 @@ async def admin_stats_handler(call: CallbackQuery):
 
 
 # ==========================================
-# ЗАПАСНОЙ ХЕНДЛЕР — ловит нажатия на СТАРОЕ нижнее меню
-# (🔍 Поиск / 👤 Профиль / ⭐ Избранное / 🏁 Рефералы / 🕵️ Охота)
-# Должен стоять ПОСЛЕДНИМ, чтобы не перехватывать состояния Снайпера/Детектора.
+# ЗАПАСНОЙ ХЕНДЛЕР
 # ==========================================
 @router.message(F.chat.type == "private")
 async def fallback_handler(message: Message):
@@ -1090,10 +1059,10 @@ async def main():
     Thread(target=run_fake_server, daemon=True).start()
     await bot.set_my_commands([BotCommand(command="start", description="Запустить бота"),
                                BotCommand(command="menu", description="Главное меню")])
-    try:
-        await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
-    except Exception:
-        pass
+    
+    # УБРАНО: await bot.set_chat_menu_button(menu_button=MenuButtonCommands()) 
+    # Теперь кнопка Mini App не будет вылезать принудительно
+    
     print("БОТ ЗАПУЩЕН!")
     try:
         await dp.start_polling(bot)
